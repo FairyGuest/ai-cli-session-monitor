@@ -45,15 +45,55 @@ A tiny TUI for macOS (Ghostty / Terminal.app) that lists every running AI coding
 
 ## 要求
 
-- macOS（自带的 `/usr/bin/python3` 即可）
-- 跳转到 Ghostty 需要 1.4 或更新（要用 AppleScript 里 terminal 的 `tty` 属性，1.3 还没有）；Terminal.app 无要求
-- 第一次跳转时 macOS 会询问是否允许控制 Ghostty / Terminal，选允许
+- macOS，使用系统自带的 `/usr/bin/python3`，不需要装任何第三方包。
+  新机器第一次运行时，如果弹窗提示安装"命令行开发者工具"，点安装即可（或者手动运行 `xcode-select --install`）
+- 跳转到 Ghostty 需要 1.4 或更新（要用 AppleScript 里 terminal 的 `tty` 属性，1.3 还没有）；Terminal.app 没有版本要求
 
 ## 安装
 
+### 方式一：一行命令（只要面板和跳转）
+
+`aw` 只有一个文件，下载到 `~/.local/bin` 就能用：
+
+```sh
+mkdir -p ~/.local/bin && curl -fsSL https://raw.githubusercontent.com/FairyGuest/ai-cli-session-monitor/main/aw -o ~/.local/bin/aw && chmod +x ~/.local/bin/aw
+```
+
+### 方式二：git clone（方便更新，或者要装可选的 hooks）
+
 ```sh
 git clone https://github.com/FairyGuest/ai-cli-session-monitor.git ~/ai-cli-session-monitor
-mkdir -p ~/.local/bin && ln -sf ~/ai-cli-session-monitor/aw ~/.local/bin/aw   # 确保 ~/.local/bin 在 PATH 里
+mkdir -p ~/.local/bin && ln -sf ~/ai-cli-session-monitor/aw ~/.local/bin/aw
+```
+
+### 把 `~/.local/bin` 加进 PATH
+
+运行 `which aw`，没有输出的话，说明 `~/.local/bin` 还不在 PATH 里（macOS 默认的 zsh）：
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
+```
+
+### 验证
+
+```sh
+aw ls
+```
+
+能列出正在运行的 Claude Code / Codex 会话就说明装好了。第一次跳转时，macOS 会询问是否允许控制 Ghostty 或 Terminal，选"好"。
+如果之前点了拒绝，可以到"系统设置 → 隐私与安全性 → 自动化"里，给你运行 `aw` 的终端打开对应的开关。
+
+### 更新
+
+- 方式一：重新运行上面那行命令
+- 方式二：`cd ~/ai-cli-session-monitor && git pull`
+
+### 卸载
+
+```sh
+rm ~/.local/bin/aw                               # 两种方式都要
+rm -rf ~/.cache/agentwatch                       # 状态缓存（装过 hooks 才有）
+rm -rf ~/ai-cli-session-monitor                  # 方式二的仓库；装过 hooks 的话先运行 ./install.sh uninstall
 ```
 
 ## 用法
@@ -71,7 +111,10 @@ aw jump 2     # 跳到第 2 个会话；也可以写 tty，如 aw jump ttys003
 
 不装也能正常看状态和跳转。装了之后多两样：Claude Code 的 API 出错会标成"异常"；任务完成、等待授权、出错时弹出系统通知，点通知回到对应标签页。通知用 OSC 777 转义码，由终端自己弹出，目前只有 Ghostty 等少数终端支持，Terminal.app 不支持。
 
+需要用方式二安装，在仓库目录里运行：
+
 ```sh
+cd ~/ai-cli-session-monitor
 ./install.sh            # 往 ~/.claude/settings.json 加 hooks（会先备份），并关闭 Claude 自带的终端通知避免重复
 ./install.sh uninstall  # 移除
 aw test                 # 在另一个标签页里运行，测试通知
