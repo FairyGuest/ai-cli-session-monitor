@@ -105,9 +105,11 @@ def agent_of(r, claude_pids=()):
     comm = r["comm"].lower()
     hit = AGENTS.get(comm)
     if not hit and comm.startswith(INTERP):
-        toks = (r.get("args") or "").split()
-        if len(toks) > 1:
-            hit = AGENTS.get(os.path.basename(toks[1]).lower())
+        for tok in (r.get("args") or "").split()[1:4]:
+            if tok.startswith("-"):  # node --max-old-space-size=… script
+                continue
+            hit = AGENTS.get(os.path.basename(tok).lower())
+            break
     return hit or ("claude" if r["pid"] in claude_pids else None)
 
 
@@ -131,15 +133,17 @@ def find_agents(rows):
         if agent_of(rows.get(r["ppid"]), reg):  # 子进程算在父 agent 里
             continue
         # 把整棵子进程树（MCP、bash 等）的内存和 CPU 加起来
-        rss, cpu, stack = 0, 0.0, [r["pid"]]
+        rss, cpu, n, stack = 0, 0.0, 0, [r["pid"]]
         while stack:
             pid = stack.pop()
             c = rows.get(pid)
             if c:
                 rss += c["rss"]
                 cpu += c["cpu"]
+                n += 1
                 stack.extend(kids.get(pid, []))
-        agents.append(dict(r, agent=name, tree_rss=rss, tree_cpu=cpu, nchild=len(kids.get(r["pid"], []))))
+        agents.append(dict(r, agent=name, tree_rss=rss, tree_cpu=cpu, tree_n=n,
+                           nchild=len(kids.get(r["pid"], []))))
     return agents
 
 
@@ -193,6 +197,8 @@ def collect():
             codex_info(a)
         elif a["agent"] == "agy":
             agy_info(a, agy.get(a["pid"]))
+        elif a["agent"] in ("gemini", "qwen"):
+            gemini_info(a)
         if a["state"] == "unknown" and a["tree_cpu"] >= 15:
             a["state"] = "busy"  # 没有状态文件可读的工具：CPU 高就当执行中
         a["project"] = project_name(a["cwd"])
@@ -562,6 +568,97 @@ def agy_info(a, conv):
                      msg="等待授权（推测）" + ("：" + cmd if cmd else ""))
     elif st is not None:
         a.update(state="idle", msg=last, since=wrote)
+
+
+# ---------- Gemini CLI / Qwen Code ----------
+
+GEM_HOME = os.environ.get("GEMINI_CLI_HOME", os.path.expanduser("~/.gemini"))
+QWEN_HOME = os.environ.get("QWEN_HOME", os.path.expanduser("~/.qwen"))
+# 工具调用落盘的 status 里算"这轮还没完"的几种
+GEM_PENDING = ("scheduled", "executing", "awaiting_approval", "validating")
+
+
+def gemini_chats_dir(a):
+    """会话目录：gemini 用 ~/.gemini/projects.json 的 路径->slug 映射到 tmp/<slug>/chats；
+    qwen（gemini 分支）在 ~/.qwen/projects/<路径转连字符>/chats"""
+    cwd = os.path.realpath(a["cwd"])
+    if a["agent"] == "qwen":
+        return os.path.join(QWEN_HOME, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd), "chats")
+    m = (read_json(os.path.join(GEM_HOME, "projects.json")) or {}).get("projects") or {}
+    slug = m.get(cwd) or m.get(a["cwd"])
+    if not slug:  # 兜底：挨个比对 .project_root
+        try:
+            for d in os.listdir(os.path.join(GEM_HOME, "tmp")):
+                p = os.path.join(GEM_HOME, "tmp", d, ".project_root")
+                try:
+                    if open(p).read().strip() in (cwd, a["cwd"]):
+                        slug = d
+                        break
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    return os.path.join(GEM_HOME, "tmp", slug, "chats") if slug else None
+
+
+def gemini_info(a):
+    """Gemini CLI（qwen 同构）：会话是 chats/session-*.jsonl，逐条增量落盘。
+    最后一条是 user，或最后一条 gemini 带未完成的工具调用 -> 这轮还在跑；
+    等授权和执行中在盘上都是 scheduled，区分靠进程启发式（同 codex）。"""
+    d = gemini_chats_dir(a)
+    if not d:
+        return
+    import glob
+    files = [f for f in glob.glob(os.path.join(d, "*.jsonl"))
+             if time.time() - os.path.getmtime(f) < STALE_SEC]
+    if not files:
+        return
+    p = max(files, key=os.path.getmtime)
+    try:
+        with open(p, "rb") as f:
+            head = f.readline()
+            f.seek(0, 2)
+            f.seek(max(len(head), f.tell() - 150000))
+            lines = f.read().decode("utf-8", "ignore").splitlines()
+    except OSError:
+        return
+    first = last_user = last_reply = ""
+    last_type, pending, since = "", [], None
+    for raw in [head.decode("utf-8", "ignore")] + lines:
+        try:
+            ev = json.loads(raw)
+        except Exception:
+            continue
+        if ev.get("$set"):
+            since = iso_ts(ev["$set"].get("lastUpdated", "")) or since
+            continue
+        t = ev.get("type")
+        if t == "user":
+            c = ev.get("content")
+            if isinstance(c, list):
+                c = " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+            c = (c or "").strip()
+            if c and not c.startswith("<") and not trivial(c):
+                first = first or c
+                last_user = c
+        elif t == "gemini":
+            last_reply = (ev.get("content") or "").strip() or last_reply
+            pending = [tc for tc in (ev.get("toolCalls") or [])
+                       if tc.get("status") in GEM_PENDING]
+        if t in ("user", "gemini"):
+            last_type = t
+            since = iso_ts(ev.get("timestamp", "")) or since
+    a["name"] = first or "（新会话，尚未提问）"
+    a["since"] = since or os.path.getmtime(p)
+    if last_type == "user" or pending:
+        a.update(state="busy", msg=last_user)
+        if (pending and a["tree_n"] <= 2 and a["tree_cpu"] < 5
+                and time.time() - os.path.getmtime(p) > 15):
+            names = ", ".join(tc.get("displayName") or tc.get("name", "?") for tc in pending[:3])
+            a.update(state="permission", msg="等待授权（推测）：" + names,
+                     since=os.path.getmtime(p))
+    elif last_type == "gemini":
+        a.update(state="idle", msg=last_reply or last_user)
 
 
 # ---------- 展示 ----------
