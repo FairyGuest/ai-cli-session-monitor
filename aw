@@ -1,10 +1,11 @@
 #!/usr/bin/python3
-"""aw (agent watch) —— 在 macOS 终端里监控多个 AI CLI 会话（Claude Code / Codex 等），一键跳转。
+"""aw (agent watch) —— 在 macOS 终端里监控多个 AI CLI 会话（Claude Code / Codex / Antigravity 等），一键跳转。
 跳转支持 Ghostty（窗口/标签页/分屏）和 Terminal.app（窗口/标签页）。
 
 不需要常驻服务：
   - 状态直接读各工具自己写的文件：Claude Code 的 ~/.claude/sessions/<pid>.json 和会话记录，
-    Codex 的 ~/.codex/sessions 日志
+    Codex 的 ~/.codex/sessions 日志，Antigravity CLI (agy) 的 ~/.gemini/antigravity-cli 会话库；
+    其他工具（gemini、copilot、qwen 等）能自动发现和跳转，状态只有粗略的 CPU 启发
   - `aw` 是全屏字符面板，可以放在一个 Ghostty 窗口里常驻
   - 可选：install.sh 把 `aw hook` 接到 Claude Code hooks 上，补充“异常”状态和系统通知
     （通知用 OSC 777 写到会话的 tty，由 Ghostty 弹出，点通知回到对应标签页）
@@ -32,7 +33,12 @@ import unicodedata
 STATE_DIR = os.path.expanduser("~/.cache/agentwatch")
 SELF = os.path.realpath(__file__)
 AGENTS = {"claude": "claude", "claude.exe": "claude", "codex": "codex",
-          "gemini": "gemini", "opencode": "opencode"}
+          "agy": "agy",  # Antigravity CLI
+          "gemini": "gemini", "opencode": "opencode", "copilot": "copilot",
+          "qwen": "qwen", "iflow": "iflow", "cursor-agent": "cursor",
+          "droid": "droid", "amp": "amp", "aider": "aider",
+          "goose": "goose", "crush": "crush"}
+INTERP = ("node", "bun", "deno", "python")  # 这些解释器跑的 CLI，进程名看不出工具，要看命令行
 STALE_SEC = 7 * 24 * 3600
 REFRESH = 2.0
 
@@ -78,18 +84,31 @@ def ps_table():
             continue
         try:
             rows[int(p[0])] = dict(pid=int(p[0]), ppid=int(p[1]), tty=p[2], rss=int(p[3]),
-                                   cpu=float(p[4]), etime=p[5], comm=os.path.basename(p[6]))
+                                   cpu=float(p[4]), etime=p[5], comm=os.path.basename(p[6]),
+                                   args="")
         except ValueError:
             pass
+    # comm 只有进程名；node/python 写的 CLI 还要命令行才认得出来
+    for line in run(["ps", "-axo", "pid=,args="]).splitlines():
+        p = line.split(None, 1)
+        if len(p) == 2 and p[0].isdigit() and int(p[0]) in rows:
+            rows[int(p[0])]["args"] = p[1][:300]
     return rows
 
 
 def agent_of(r, claude_pids=()):
     """进程名大小写不固定（Claude 有时把进程标题设成 "Claude"），统一转小写；
+    解释器进程（node/python 等）再看命令行第二个词（脚本路径）的 basename；
     另外 ~/.claude/sessions/<pid>.json 里登记过的进程一定是 Claude"""
     if not r:
         return None
-    return AGENTS.get(r["comm"].lower()) or ("claude" if r["pid"] in claude_pids else None)
+    comm = r["comm"].lower()
+    hit = AGENTS.get(comm)
+    if not hit and comm.startswith(INTERP):
+        toks = (r.get("args") or "").split()
+        if len(toks) > 1:
+            hit = AGENTS.get(os.path.basename(toks[1]).lower())
+    return hit or ("claude" if r["pid"] in claude_pids else None)
 
 
 def claude_registered():
@@ -164,6 +183,7 @@ def collect():
     rows = ps_table()
     agents = find_agents(rows)
     dirs = cwds([a["pid"] for a in agents])
+    agy = agy_locks([a["pid"] for a in agents if a["agent"] == "agy"])
     for a in agents:
         a["cwd"] = dirs.get(a["pid"], "?")
         a.update(name="", msg="", since=None, state="unknown")
@@ -171,6 +191,10 @@ def collect():
             claude_info(a)
         elif a["agent"] == "codex":
             codex_info(a)
+        elif a["agent"] == "agy":
+            agy_info(a, agy.get(a["pid"]))
+        if a["state"] == "unknown" and a["tree_cpu"] >= 15:
+            a["state"] = "busy"  # 没有状态文件可读的工具：CPU 高就当执行中
         a["project"] = project_name(a["cwd"])
     agents.sort(key=lambda a: (ORDER.get(a["state"], 9), a["tty"]))
     return agents
@@ -419,6 +443,127 @@ def codex_info(a):
         a["name"] = codex_name(m.group(1))
 
 
+# ---------- Antigravity CLI (agy) ----------
+
+AGY_HOME = os.path.expanduser("~/.gemini/antigravity-cli")
+
+
+def agy_locks(pids):
+    """agy 进程一直握着 presence/<会话号>.lock，用它把 pid 对应到会话"""
+    res, cur = {}, None
+    if not pids:
+        return res
+    for line in run(["lsof", "-p", ",".join(map(str, pids)), "-Fpn"]).splitlines():
+        if line.startswith("p"):
+            cur = int(line[1:])
+        elif line.startswith("n") and "/presence/" in line and line.endswith(".lock"):
+            res[cur] = os.path.basename(line[1:])[:-5]
+    return res
+
+
+def agy_history(conv):
+    """从 history.jsonl 末尾找这个会话的提问：(第一句, 最近一句, 最近时间, 工作目录)"""
+    first = last = ws = ""
+    ts = None
+    try:
+        with open(os.path.join(AGY_HOME, "history.jsonl"), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 200000))
+            for line in f.read().decode("utf-8", "ignore").splitlines():
+                if conv not in line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                if ev.get("conversationId") != conv:
+                    continue
+                ws = ev.get("workspace") or ws
+                d = (ev.get("display") or "").strip()
+                if ev.get("type") == "slash_command" or trivial(d):
+                    continue
+                first = first or d
+                last, ts = d, (ev.get("timestamp") or 0) / 1000 or None
+    except OSError:
+        pass
+    return first, last, ts, ws
+
+
+_AGY_DB = {}
+
+
+def agy_steps(conv):
+    """会话库里最后一步：(status, 等授权的命令, 最后写盘时间)。
+    库是 WAL 模式，agy 开着时直接只读打开会失败，所以把 db 和 -wal 拷到
+    缓存目录再读；按 mtime 缓存，文件没变就不重拷。"""
+    src = os.path.join(AGY_HOME, "conversations", conv + ".db")
+    wal = src + "-wal"
+    try:
+        mt = os.path.getmtime(src)
+        mtw = os.path.getmtime(wal) if os.path.exists(wal) else 0
+    except OSError:
+        return None, "", None
+    stamp, wrote = (mt, mtw), max(mt, mtw)
+    hit = _AGY_DB.get(conv)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    res = (None, "", wrote)
+    try:
+        if os.path.getsize(src) > 64 * 1024 * 1024:
+            raise ValueError("db too big")
+        import sqlite3
+        tmp = os.path.join(STATE_DIR, "agy")
+        os.makedirs(tmp, exist_ok=True)
+        dst = os.path.join(tmp, conv + ".db")
+        shutil.copyfile(src, dst)
+        if mtw:
+            shutil.copyfile(wal, dst + "-wal")
+        elif os.path.exists(dst + "-wal"):
+            os.remove(dst + "-wal")
+        c = sqlite3.connect(dst)
+        row = c.execute("select step_type, status, step_payload "
+                        "from steps order by idx desc limit 1").fetchone()
+        c.close()
+        cmd = ""
+        if row and row[0] == 132 and row[1] == 9 and row[2]:
+            # 等授权时最后一步就是这个工具调用，protobuf 里能看到命令 JSON
+            m = re.search(rb'"CommandLine":"((?:[^"\\]|\\.)*)"', row[2])
+            if m:
+                try:
+                    cmd = json.loads('"%s"' % m.group(1).decode("utf-8", "ignore"))
+                except Exception:
+                    cmd = ""
+        res = (row[1] if row else None, cmd, wrote)
+        _AGY_DB[conv] = (stamp, res)
+    except Exception:
+        if hit:
+            return hit[1]
+    return res
+
+
+def agy_info(a, conv):
+    """Antigravity CLI：最后一步状态 2/8/9 = 回合进行中，其余 = 待输入
+    （实测 3 = 完成，6/7 = 取消或跳过）。等授权不落盘，只能推测：
+    回合进行中 + 没有子进程 + CPU 低 + 十几秒没写盘。"""
+    if not conv:
+        return
+    first, last, ts, ws = agy_history(conv)
+    meta = read_json(os.path.join(AGY_HOME, "cache", "conversation_metadata.json")) or {}
+    s = ((meta.get("conversations") or {}).get(conv) or {}).get("summary") or {}
+    if ws:
+        a["cwd"] = ws
+    a["name"] = s.get("Title") or first or (s.get("Preview") or "").strip() or "（新会话，尚未提问）"
+    st, cmd, wrote = agy_steps(conv)
+    if st in (2, 8, 9):
+        a.update(state="busy", msg=last, since=ts or wrote)
+        if (st == 9 and a["nchild"] == 0 and a["tree_cpu"] < 5
+                and wrote and time.time() - wrote > 15):
+            a.update(state="permission", since=wrote,
+                     msg="等待授权（推测）" + ("：" + cmd if cmd else ""))
+    elif st is not None:
+        a.update(state="idle", msg=last, since=wrote)
+
+
 # ---------- 展示 ----------
 
 def cw(ch):
@@ -468,7 +613,7 @@ def ansi(segs, color=True, base=""):
     return out + "\033[0m"
 
 
-FIXED = [("工具", 6, "<"), ("状态", 8, "<"), ("时长", 6, ">"), ("内存", 6, ">"), ("CPU", 5, ">")]
+FIXED = [("工具", 7, "<"), ("状态", 8, "<"), ("时长", 6, ">"), ("内存", 6, ">"), ("CPU", 5, ">")]
 
 
 def table(agents, W):
@@ -488,7 +633,7 @@ def table(agents, W):
         segs = [(pad(" %d" % i if i <= 9 else "  ", 4), "90"),
                 (pad(a["name"] or "—", N) + " ", "1"),
                 (pad(a["project"], D) + " ", ""),
-                (pad(a["agent"], 6) + " ", ""),
+                (pad(a["agent"], 7) + " ", ""),
                 (pad(sym + " " + label, 8) + " ", c),
                 (pad(ago(a["since"]), 6, ">") + " ", "90"),
                 (pad("%dM" % (a["tree_rss"] // 1024), 6, ">") + " ", ""),

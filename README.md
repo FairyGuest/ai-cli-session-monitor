@@ -1,8 +1,8 @@
 # ai-cli-session-monitor (`aw`)
 
-在 macOS 终端里同时跑多个 AI CLI（Claude Code、Codex CLI 等）时，用一个字符面板看清所有会话的状态和资源占用，按一下就跳到对应的窗口、标签页或分屏。跳转支持 [Ghostty](https://ghostty.org) 和系统自带的 Terminal.app。
+在 macOS 终端里同时跑多个 AI CLI（Claude Code、Codex CLI、Antigravity CLI 等）时，用一个字符面板看清所有会话的状态和资源占用，按一下就跳到对应的窗口、标签页或分屏。跳转支持 [Ghostty](https://ghostty.org) 和系统自带的 Terminal.app。
 
-A tiny TUI for macOS (Ghostty / Terminal.app) that lists every running AI coding CLI session (Claude Code, Codex CLI, …) with its real status, memory and CPU, and jumps to its exact window / tab / split on click. Single Python file, no dependencies, ~15 MB RAM.
+A tiny TUI for macOS (Ghostty / Terminal.app) that lists every running AI coding CLI session (Claude Code, Codex CLI, Antigravity CLI, …) with its real status, memory and CPU, and jumps to its exact window / tab / split on click. Single Python file, no dependencies, ~15 MB RAM.
 
 ```
 ╭─ aw · AI 会话监控 ───────────────────────────────────────────────── 10:50:13 ─╮
@@ -24,6 +24,8 @@ A tiny TUI for macOS (Ghostty / Terminal.app) that lists every running AI coding
 - **真实状态，不靠猜**：直接读各工具自己写下的状态。
   - Claude Code：读 `~/.claude/sessions/<pid>.json`（busy / waiting / idle 以及等待原因），会话名、最近提问和回复取自会话记录。
   - Codex CLI：读 `~/.codex/sessions` 下的 rollout 日志（开始一轮 / 结束一轮 / 出错）。
+  - Antigravity CLI（`agy`）：进程握着的 `presence/*.lock` 定位会话，读会话 SQLite 库里最后一步的状态，提问取自 `history.jsonl`。等授权不落盘，用"回合进行中 + 没有子进程 + CPU 低 + 十几秒没写盘"推测，并把待批准的命令显示在下一行。
+  - 其他工具（gemini、opencode、copilot、qwen、iflow、cursor-agent、droid、amp、aider、goose、crush）：自动发现、资源统计和跳转都可用，状态只有粗略的 CPU 启发（高就算执行中，否则显示未知）。给这些工具补真实状态只需要一个读状态文件的函数，欢迎带着状态文件样例提 issue。
 - **自动发现**：扫描进程，不用登记；不管会话开在哪个终端、哪个窗口或标签页里都能找到。
 - **精确跳转**：自动判断会话所在的终端，再通过它的 AppleScript 按 tty 定位，同一目录下开多个会话也不会跳错。
   - Ghostty：跳到具体的窗口、标签页和分屏
