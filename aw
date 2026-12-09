@@ -199,6 +199,8 @@ def collect():
             agy_info(a, agy.get(a["pid"]))
         elif a["agent"] in ("gemini", "qwen"):
             gemini_info(a)
+        elif a["agent"] == "opencode":
+            opencode_info(a)
         if a["state"] == "unknown" and a["tree_cpu"] >= 15:
             a["state"] = "busy"  # 没有状态文件可读的工具：CPU 高就当执行中
         a["project"] = project_name(a["cwd"])
@@ -659,6 +661,86 @@ def gemini_info(a):
                      since=os.path.getmtime(p))
     elif last_type == "gemini":
         a.update(state="idle", msg=last_reply or last_user)
+
+
+# ---------- OpenCode ----------
+
+OC_DB = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")),
+                     "opencode", "opencode.db")
+_OC_CACHE = {}
+
+
+def oc_db():
+    """全局一个 SQLite（WAL），复用 agy 的拷贝套路；返回缓存目录里的副本路径"""
+    wal = OC_DB + "-wal"
+    try:
+        mt = os.path.getmtime(OC_DB)
+        mtw = os.path.getmtime(wal) if os.path.exists(wal) else 0
+    except OSError:
+        return None
+    stamp = (mt, mtw)
+    dst = os.path.join(STATE_DIR, "opencode.db")
+    if _OC_CACHE.get("stamp") == stamp and os.path.exists(dst):
+        return dst
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        shutil.copyfile(OC_DB, dst)
+        if mtw:
+            shutil.copyfile(wal, dst + "-wal")
+        elif os.path.exists(dst + "-wal"):
+            os.remove(dst + "-wal")
+        _OC_CACHE["stamp"] = stamp
+        return dst
+    except OSError:
+        return dst if os.path.exists(dst) else None
+
+
+def opencode_info(a):
+    """OpenCode（1.19 实测的库结构）：session 表有 directory/title/time_updated，
+    message.data 是 JSON（role、time.completed 等，回合行为未实测——没有可用的
+    模型账号，跑不了真实回合）。最后一条是用户消息、或助手消息还没写 completed
+    就当执行中；等授权同样不落盘，用进程启发式推测。"""
+    p = oc_db()
+    if not p:
+        return
+    import sqlite3
+    try:
+        c = sqlite3.connect(p)
+        cwd = os.path.realpath(a["cwd"])
+        row = c.execute("select id, title, time_updated from session "
+                        "where directory in (?, ?) and parent_id is null "
+                        "order by time_updated desc limit 1", (cwd, a["cwd"])).fetchone()
+        if not row:
+            row = c.execute(
+                "select s.id, s.title, s.time_updated from session s "
+                "join project p on p.id = s.project_id "
+                "where p.worktree in (?, ?) and s.parent_id is null "
+                "order by s.time_updated desc limit 1", (cwd, a["cwd"])).fetchone()
+        if not row:
+            c.close()
+            return
+        sid, title, upd = row
+        m = c.execute("select data from message where session_id = ? "
+                      "order by time_created desc limit 1", (sid,)).fetchone()
+        c.close()
+    except Exception:
+        return
+    a["name"] = (title or "").strip() or "（新会话，尚未提问）"
+    a["since"] = (upd or 0) / 1000 or None
+    role, done = "", True
+    try:
+        d = json.loads(m[0]) if m and m[0] else {}
+        role = d.get("role", "")
+        done = bool((d.get("time") or {}).get("completed"))
+    except Exception:
+        pass
+    if role == "user" or (role == "assistant" and not done):
+        a.update(state="busy", msg="")
+        if (a["tree_n"] <= 2 and a["tree_cpu"] < 5
+                and a["since"] and time.time() - a["since"] > 15):
+            a.update(state="permission", msg="等待授权工具调用（推测）")
+    elif role:
+        a["state"] = "idle"
 
 
 # ---------- 展示 ----------

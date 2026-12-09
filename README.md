@@ -26,7 +26,8 @@ A tiny TUI for macOS (Ghostty / Terminal.app) that lists every running AI coding
   - Codex CLI：读 `~/.codex/sessions` 下的 rollout 日志（开始一轮 / 结束一轮 / 出错）。
   - Antigravity CLI（`agy`）：进程握着的 `presence/*.lock` 定位会话，读会话 SQLite 库里最后一步的状态，提问取自 `history.jsonl`。等授权不落盘，用"回合进行中 + 没有子进程 + CPU 低 + 十几秒没写盘"推测，并把待批准的命令显示在下一行。
   - Gemini CLI / Qwen Code：会话是 `~/.gemini/tmp/<项目>/chats/session-*.jsonl`（qwen 在 `~/.qwen/projects/<路径>/chats`），逐条增量落盘。最后一条是提问、或回复里带未完成的工具调用就是执行中；等授权不落盘，同样用进程启发式推测。格式按 v0.73 源码实现并用本地会话文件验证过状态机，未在真实长会话上跑过。
-  - 其他工具（opencode、copilot、iflow、cursor-agent、droid、amp、aider、goose、crush）：自动发现、资源统计和跳转都可用，状态只有粗略的 CPU 启发（高就算执行中，否则显示未知）。给这些工具补真实状态只需要一个读状态文件的函数，欢迎带着状态文件样例提 issue。
+  - OpenCode：全局一个 SQLite（`~/.local/share/opencode/opencode.db`），按 session 表的 directory 对应到进程目录。最后一条消息是用户的、或助手的还没写完成时间就是执行中；等授权同样靠进程启发式。表结构按 1.19 实测，回合内的写盘行为未在真实会话上验证。
+  - 其他工具（copilot、iflow、cursor-agent、droid、amp、aider、goose、crush）：自动发现、资源统计和跳转都可用，状态只有粗略的 CPU 启发（高就算执行中，否则显示未知）。给这些工具补真实状态只需要一个读状态文件的函数，欢迎带着状态文件样例提 issue。
 - **自动发现**：扫描进程，不用登记；不管会话开在哪个终端、哪个窗口或标签页里都能找到。
 - **精确跳转**：自动判断会话所在的终端，再通过它的 AppleScript 按 tty 定位，同一目录下开多个会话也不会跳错。
   - Ghostty：跳到具体的窗口、标签页和分屏
