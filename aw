@@ -1,11 +1,13 @@
 #!/usr/bin/python3
-"""aw (agent watch) —— 在 macOS 终端里监控多个 AI CLI 会话（Claude Code / Codex / Antigravity 等），一键跳转。
+"""aw (agent watch) —— 在 macOS 终端里监控多个 AI CLI 会话（Claude Code / Codex / Antigravity / Gemini / Qwen / OpenCode 等），一键跳转。
 跳转支持 Ghostty（窗口/标签页/分屏）和 Terminal.app（窗口/标签页）。
 
 不需要常驻服务：
   - 状态直接读各工具自己写的文件：Claude Code 的 ~/.claude/sessions/<pid>.json 和会话记录，
-    Codex 的 ~/.codex/sessions 日志，Antigravity CLI (agy) 的 ~/.gemini/antigravity-cli 会话库；
-    其他工具（gemini、copilot、qwen 等）能自动发现和跳转，状态只有粗略的 CPU 启发
+    Codex 的 ~/.codex/sessions 日志，Antigravity CLI (agy) 的 ~/.gemini/antigravity-cli 会话库，
+    Gemini CLI / Qwen Code 的 chats/session-*.jsonl，OpenCode 的 opencode.db；
+    其他工具（copilot、iflow、cursor-agent、droid、amp、aider、goose、crush）能自动发现、
+    统计资源和跳转，状态只有粗略的 CPU 启发
   - `aw` 是全屏字符面板，可以放在一个 Ghostty 窗口里常驻
   - 可选：install.sh 把 `aw hook` 接到 Claude Code hooks 上，补充“异常”状态和系统通知
     （通知用 OSC 777 写到会话的 tty，由 Ghostty 弹出，点通知回到对应标签页）

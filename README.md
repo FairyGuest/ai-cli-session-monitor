@@ -84,7 +84,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 aw ls
 ```
 
-能列出正在运行的 Claude Code / Codex 会话就说明装好了。第一次跳转时，macOS 会询问是否允许控制 Ghostty 或 Terminal，选"好"。
+能列出正在运行的 AI CLI 会话（Claude Code、Codex 等）就说明装好了。第一次跳转时，macOS 会询问是否允许控制 Ghostty 或 Terminal，选"好"。
 如果之前点了拒绝，可以到"系统设置 → 隐私与安全性 → 自动化"里，给你运行 `aw` 的终端打开对应的开关。
 
 ### 更新
@@ -128,9 +128,9 @@ aw test                 # 在另一个标签页里运行，测试通知
 
 ## 已知限制
 
-- Codex 不把授权请求写进日志，"待授权"是推测的（有未返回的工具调用、没有子进程、CPU 接近 0）。
+- 只有 Claude Code 会把"等授权"写进状态文件。Codex、Antigravity、Gemini、Qwen、OpenCode 的"待授权"都是推测的（回合进行中、没有子进程、CPU 接近 0）。
 - 会话名优先用你给会话起的名字；没有的话用第一句有内容的提问。
-- 读取的是 Claude Code / Codex 的内部文件格式，它们升级后可能需要跟着改。
+- 读取的是各工具的内部文件格式（没有公开约定），它们升级后可能需要跟着改。
 - Ghostty 的 AppleScript 官方仍标为预览功能。
 - Terminal.app 一个窗口里有多个标签页时的跳转还没实测。
 
